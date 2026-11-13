@@ -41,6 +41,7 @@ app.display.step=true;stage.listeners.wheel({clientX:80,clientY:30,deltaY:100,pr
 // Settings reach the worker, reset the active run, and remain attached to old runs.
 element('#step').listeners.click();const firstRun=app.selectedRun;
 assert.deepEqual(JSON.parse(JSON.stringify(messages.find(m=>m.type==='init').solver)),M.solverDefaults);
+assert.equal(firstRun.quadratureOrder,64);assert.notEqual(firstRun.objects,app.objects);assert.notEqual(firstRun.objects[0],app.objects[0]);assert.equal(firstRun.objects[0].x,app.objects[0].x);
 element('#reduction').checked=false;element('#reduction').listeners.change();assert.equal(app.model.reduction,false);assert.equal(app.selectedRun,null);assert.equal(firstRun.solver.reduction,true);assert.equal(app.runs.length,1);
 element('#eta0').value=7;element('#eta0').listeners.change();assert.equal(app.solver.eta0,7);
 await element('#export').listeners.click();const exported=JSON.parse(blobs.at(-1));assert.equal(exported.solver.reduction,false);assert.equal(exported.solver.eta0,7);
@@ -124,3 +125,86 @@ stage.listeners.pointerdown({button:0,clientX:70,clientY:60,pointerId:21,prevent
 assert.ok(stage.classList.values.has('pointer-focus'));
 stage.listeners.pointerup({pointerId:21});
 documentListeners.keydown[0]({key:'Tab'});assert.ok(!stage.classList.values.has('pointer-focus'));
+
+// Iteration tables sample actual k, preserve all history and bound the DOM for long runs.
+element('#analysis-panel').hidden=false;element('#tab-iterations').hidden=false;
+const tableRun={id:500,solver:{...M.solverDefaults,eta0:2},trace:Array.from({length:50001},(_,k)=>({k,x:[k,-k],F:10+k,g:[1e-9,-2],norm:2,gap:1e-8}))};
+app.selectedRun=tableRun;
+const drawTable=()=>vm.runInContext('renderIterationTable()',context);
+const tableIterations=()=>[...element('#iteration-rows').innerHTML.matchAll(/<tr><td>(.*?)<\/td>/g)].map(m=>Number(m[1].replace(/\s/g,'')));
+const sampleEvery=value=>{element('#iteration-every').value=value;element('#iteration-every').listeners.change({target:element('#iteration-every')});drawTable();};
+drawTable();assert.deepEqual(tableIterations(),Array.from({length:100},(_,k)=>k));
+assert.equal(element('#iteration-head').innerHTML.match(/<th /g).length,9);
+assert.ok(element('#iteration-rows').innerHTML.includes('1,000e-9'),'Small nonzero values remain visible');
+assert.ok(element('#iteration-rows').innerHTML.includes('<td>2,000000</td>'),'η₀ at k = 0');
+element('#iteration-next').listeners.click();drawTable();assert.equal(tableIterations()[0],100);
+element('#iteration-prev').listeners.click();drawTable();assert.equal(tableIterations()[0],0);
+sampleEvery(10);assert.deepEqual(tableIterations().slice(0,4),[0,10,20,30]);
+element('#iteration-every').value=5;element('#iteration-every').listeners.input({type:'input',target:element('#iteration-every')});drawTable();assert.deepEqual(tableIterations().slice(0,4),[0,5,10,15]);
+element('#iteration-every').value='';element('#iteration-every').listeners.input({type:'input',target:element('#iteration-every')});drawTable();assert.equal(element('#iteration-every').value,'','Editing the interval allows a temporarily empty input');
+sampleEvery(100);assert.deepEqual(tableIterations().slice(0,4),[0,100,200,300]);
+for(let page=0;page<5;page++){element('#iteration-next').listeners.click();drawTable();}
+assert.deepEqual(tableIterations(),[50000]);assert.equal(element('#iteration-next').disabled,true);
+assert.equal(tableRun.trace.length,50001,'Sampling never removes calculated steps');
+for(const value of ['',0,-1,1.5,'NaN',Infinity,200001]){sampleEvery(value);assert.equal(element('#iteration-every').value,100);assert.deepEqual(tableIterations(),[50000]);}
+sampleEvery(200000);assert.deepEqual(tableIterations(),[0]);assert.equal(element('#iteration-pagination').hidden,true);
+sampleEvery(100);element('#iteration-next').listeners.click();drawTable();
+app.selectedRun={id:501,solver:{...M.solverDefaults},trace:[{...tableRun.trace[0],k:0}]};drawTable();
+assert.deepEqual(tableIterations(),[0]);assert.equal(element('#iteration-prev').disabled,true,'Switching runs resets the page');
+const cachedRows=element('#iteration-rows').innerHTML;drawTable();assert.equal(element('#iteration-rows').innerHTML,cachedRows);
+app.selectedRun.trace.push({...tableRun.trace[1],k:100});drawTable();assert.deepEqual(tableIterations(),[0,100],'Worker updates reach the table');
+// A different method can define its own columns without subgradient-specific fields.
+vm.runInContext("iterationTables.example={columns:[['k','k',t=>t.k],['F','F',t=>t.F]],note:'Example'}",context);
+app.selectedRun={id:502,solver:{algorithm:'example'},trace:[{k:0,F:3}]};drawTable();
+assert.equal(element('#iteration-head').innerHTML.match(/<th /g).length,2);assert.deepEqual(tableIterations(),[0]);
+app.selectedRun={id:503,solver:{algorithm:'unknown'},trace:[{k:0}]};drawTable();assert.match(element('#iteration-empty').textContent,/пока недоступна/);
+app.selectedRun=null;drawTable();assert.equal(element('#iteration-rows').innerHTML,'');assert.equal(element('#iteration-table-wrap').hidden,true);assert.match(element('#iteration-empty').textContent,/Запустите расчёт/);
+vm.runInContext("tab('iterations')",context);assert.equal(element('#tab-iterations').hidden,false);assert.equal(element('#tab-convergence').hidden,true);
+vm.runInContext("tab('convergence')",context);assert.equal(element('#tab-iterations').hidden,true);
+console.log('Iteration tables: method columns, 50,001 steps, sampling, pagination, invalid intervals, live history and run switching passed.');
+
+// Independent exports keep raw precision, original inputs, all pages and explicit completion.
+const computation=M.solve(M.createModel(M.initialObjects()),[8,7],{eta0:2,tolerance:1e-10,maxIterations:4});
+const exportRun={id:900,objects:M.initialObjects(),p:2,quadratureOrder:64,solver:computation.settings,start:computation.start,trace:computation.trace,done:computation.done,reason:computation.reason,best:computation.best,tolerance:computation.settings.tolerance};
+const exportCalculation=vm.runInContext('calculationExport',context),jsonOptions={format:'json',input:true,output:true,iterations:true};
+const full=JSON.parse(exportCalculation(exportRun,jsonOptions).text);
+assert.equal(full.format,'possibilistic-weber-calculation');assert.equal(full.version,1);assert.equal(full.algorithm,'subgradient');
+assert.deepEqual(full.input.objects,exportRun.objects);assert.equal(full.input.quadratureOrder,64);assert.equal(full.input.solver.eta0,2);
+assert.deepEqual(full.output.x,computation.x);assert.deepEqual(full.output.best,computation.best);assert.equal(full.output.done,true);assert.equal(full.output.accuracyReached,false);assert.match(full.output.reason,/точность не достигнута/);
+assert.equal(full.iterations.rows.length,5);assert.equal(full.iterations.rows[1].x1,computation.trace[1].x[0]);assert.equal(full.iterations.rows[1].eta,1);assert.equal(full.iterations.rows[1].g1,computation.trace[1].g[0]);
+assert.deepEqual(full.iterations.columns.map(c=>c.key),['k','x1','x2','F','g1','g2','norm','eta','gap']);
+for(let mask=1;mask<8;mask++){
+  const selected={format:'json',input:!!(mask&1),output:!!(mask&2),iterations:!!(mask&4)},data=JSON.parse(exportCalculation(exportRun,selected).text);
+  for(const key of ['input','output','iterations'])assert.equal(Object.hasOwn(data,key),selected[key]);
+}
+assert.throws(()=>exportCalculation(exportRun,{format:'json'}),/хотя бы один/);
+assert.throws(()=>exportCalculation(null,jsonOptions),/выполните расчёт/);
+assert.throws(()=>exportCalculation(exportRun,{...jsonOptions,format:'xlsx'}),/JSON или CSV/);
+for(const every of [0,-1,1.5,Infinity,200001])assert.throws(()=>exportCalculation(exportRun,{...jsonOptions,every}),/интервал/);
+const infinity=JSON.parse(exportCalculation({...exportRun,p:Infinity},{format:'json',input:true}).text);assert.equal(infinity.input.p,'Infinity');
+const large=JSON.parse(exportCalculation({...tableRun,...{objects:exportRun.objects,p:2,start:[0,0]}},{format:'json',iterations:true,every:100}).text);
+assert.equal(large.iterations.interval,100);assert.equal(large.iterations.rows.length,501);assert.equal(large.iterations.rows.at(-1).k,50000);
+const csvFile=exportCalculation(exportRun,{format:'csv',every:2}),csvLines=csvFile.text.slice(1).trimEnd().split('\r\n');
+assert.equal(csvFile.name,'weber-run-900.csv');assert.equal(csvFile.type,'text/csv');assert.equal(csvFile.text[0],'\uFEFF');assert.equal(csvLines[0],'k,x1,x2,F,g1,g2,norm,eta,gap');
+assert.deepEqual(csvLines.slice(1).map(line=>Number(line.split(',')[0])),[0,2,4]);assert.equal(Number(csvLines[2].split(',')[1]),computation.trace[2].x[0]);
+const alternate=JSON.parse(exportCalculation({id:901,solver:{algorithm:'example'},trace:[{k:0,F:1.23456789012345}]},{format:'json',iterations:true}).text);
+assert.deepEqual(alternate.iterations.rows,[{k:0,F:1.23456789012345}]);
+assert.throws(()=>exportCalculation({solver:{algorithm:'unknown'},trace:[{k:0}]},{format:'csv'}),/не заданы столбцы/);
+// The dialog enforces CSV-only tables and keeps JSON selections when switching back.
+app.selectedRun=exportRun;for(const id of ['result-input','result-output','result-iterations'])element('#'+id).checked=true;
+element('#result-format').value='json';element('#result-sampling').value='all';element('#export-results').listeners.click();assert.equal(element('#result-export-dialog').open,true);
+assert.match(element('#result-run-note').textContent,/Запуск 900/);assert.equal(element('#result-sections').hidden,false);
+element('#result-format').value='csv';element('#result-format').listeners.change();assert.equal(element('#result-sections').hidden,true);assert.equal(element('#result-iteration-options').hidden,false);assert.equal(element('#result-save').disabled,false);
+element('#result-format').value='json';element('#result-format').listeners.change();assert.equal(element('#result-input').checked,true);
+for(const id of ['result-input','result-output','result-iterations'])element('#'+id).checked=false;
+element('#result-iterations').listeners.change();assert.equal(element('#result-save').disabled,true);assert.equal(element('#result-selection-error').hidden,false);assert.equal(element('#result-iteration-options').hidden,true);
+element('#result-iterations').checked=true;element('#result-iterations').listeners.change();assert.equal(element('#result-save').disabled,false);
+context.window.showSaveFilePicker=async options=>{pickerOptions=options;return {createWritable:async()=>({write:async blob=>{written=blob;},close:async()=>{closed=true;}})};};
+await element('#result-export-form').listeners.submit({preventDefault(){}});assert.equal(pickerOptions.suggestedName,'weber-run-900.json');assert.equal(element('#result-export-dialog').open,false);
+assert.equal(JSON.parse(blobs.at(-1)).iterations.rows.length,5);assert.equal(Object.hasOwn(JSON.parse(blobs.at(-1)),'input'),false);
+element('#export-results').listeners.click();context.window.showSaveFilePicker=async()=>{throw Object.assign(new Error('cancelled'),{name:'AbortError'});};
+await element('#result-export-form').listeners.submit({preventDefault(){}});assert.equal(element('#result-export-dialog').open,true,'Cancelling the file picker keeps export settings open');assert.equal(element('#result-save').disabled,false);
+context.window.showSaveFilePicker=async()=>{throw new Error('disk full');};await element('#result-export-form').listeners.submit({preventDefault(){}});assert.match(element('#toast').textContent,/disk full/);assert.equal(element('#result-export-dialog').open,true);
+delete context.window.showSaveFilePicker;element('#result-format').value='csv';element('#result-format').listeners.change();
+await element('#result-export-form').listeners.submit({preventDefault(){}});assert.match(blobs.at(-1),/^\uFEFFk,x1,x2,F,/);assert.equal(element('#result-export-dialog').open,false);
+console.log('Result JSON/CSV: exact values, original inputs, seven section combinations, method columns, Infinity, all 501 sampled rows, dialog, picker cancellation/failure and download fallback passed.');

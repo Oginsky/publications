@@ -5,10 +5,15 @@ const html=read('../index.html');
 const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
 for(const id of ['stage','play','finish','step','multi','p','alpha','object-list','object-editor','analysis-panel','analysis-splitter','criterion-dialog','model-dialog','model-from-help','help-title','model-title','theme','algorithm','reduction','eta0','maxIterations','show-step'])assert.equal(ids.filter(v=>v===id).length,1,`Missing or duplicate ${id}`);
 for(const legacy of ['id="tau"','show-prox','Дуглас','Рэкфорд','опорными плоскостями','gₘᵢₙ'])assert.ok(!html.includes(legacy),`Obsolete solver UI: ${legacy}`);
-for(const name of ['contributions','convergence','runs']){
+for(const name of ['contributions','convergence','iterations','runs']){
   assert.ok(html.includes(`aria-controls="tab-${name}"`));
   assert.ok(html.includes(`role="tabpanel" aria-labelledby="tab-button-${name}"`));
 }
+for(const id of ['iteration-every','iteration-head','iteration-rows','iteration-prev','iteration-next','iteration-summary'])assert.equal(ids.filter(v=>v===id).length,1,`Missing or duplicate ${id}`);
+for(const id of ['export-results','result-export-dialog','result-export-form','result-format','result-input','result-output','result-iterations','result-sampling','result-save'])assert.equal(ids.filter(v=>v===id).length,1,`Missing or duplicate ${id}`);
+assert.match(html,/<dialog id="result-export-dialog" aria-labelledby="result-export-title">/);
+assert.match(html,/<input id="iteration-every"[^>]*min="1"[^>]*step="1"/);
+assert.match(html,/<div id="iteration-table-wrap"[^>]*role="region"[^>]*tabindex="0"/);
 assert.ok(html.includes('href="#stage"'),'Keyboard skip link');
 assert.ok(html.includes('id="object-list" class="object-list" role="group"'),'Object buttons retain their native role');
 assert.ok(!html.includes('role="listitem" class="object-row"'));

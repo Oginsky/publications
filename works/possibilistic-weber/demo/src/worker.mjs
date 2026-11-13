@@ -1,6 +1,6 @@
 let state=null,token=0,runId=null,sent=0;
 function snapshot(){
-  const tail=state.trace.slice(sent).map(t=>({x:t.x,F:t.F,gap:t.gap,norm:t.norm,k:t.k}));sent=state.trace.length;
+  const tail=state.trace.slice(sent).map(t=>({x:t.x,F:t.F,g:t.g,gap:t.gap,norm:t.norm,k:t.k}));sent=state.trace.length;
   postMessage({runId,x:state.x,k:state.k,done:state.done,reason:state.reason,best:state.best,tail});
 }
 function pump(mine,fast,speed){

@@ -103,7 +103,7 @@ function syncSolverControls(){for(const key of ['algorithm','eta0','tolerance','
 function solverParameters(){const solver=M.solverOptions({algorithm:$('#algorithm').value,reduction:$('#reduction').checked,eta0:Number($('#eta0').value),tolerance:Number($('#tolerance').value),maxIterations:Number($('#maxIterations').value)}),speed=Number($('#speed').value);if(!Number.isFinite(speed)||speed<1||speed>120)throw Error('Скорость: 1…120 шагов в секунду.');return {...solver,speed};}
 function startRun(mode='play',start=app.start){
   if(app.model.problem)throw Error(app.model.problem);const {speed,...solver}=solverParameters();
-  pause();const id=++runCounter;activeId=id;const run={id,start:[...start],p:app.p,solver,color:M.palette[(id-1)%M.palette.length],trace:[],k:0,done:false,tolerance:solver.tolerance};app.runs.push(run);app.selectedRun=run;app.start=[...start];app.x=[...start];scrubIndex=null;$('#start-x').value=start[0];$('#start-y').value=start[1];
+  pause();const id=++runCounter;activeId=id;const run={id,objects:app.objects.map(o=>({...o})),quadratureOrder:app.model.order,start:[...start],p:app.p,solver,color:M.palette[(id-1)%M.palette.length],trace:[],k:0,done:false,tolerance:solver.tolerance};app.runs.push(run);app.selectedRun=run;app.start=[...start];app.x=[...start];scrubIndex=null;$('#start-x').value=start[0];$('#start-y').value=start[1];
   worker.postMessage({type:'init',runId:id,objects:app.objects,p:app.p,start,solver});worker.postMessage({type:mode,speed});running=mode!=='step';$('#play').setAttribute('aria-label',running?'Пауза':'Запустить');$('#play').setAttribute('aria-pressed',String(running));$('#solver-status').textContent='Расчёт '+id+' · p = '+pn(app.p);schedule();
 }
 function continueRun(mode){
@@ -137,6 +137,76 @@ function historyChart(selector,run,key,log=false){
   svg.innerHTML=grid+`<path class="svg-plot-line" stroke="${run.color}" d="${path}"/><text x="48" y="121" class="svg-plot-label">0</text><text x="505" y="121" class="svg-plot-label" text-anchor="end">k = ${maxX}</text>`;
   if(scrubIndex!==null){const t=all[scrubIndex],x=48+t.k/maxX*455;svg.innerHTML+=`<path class="svg-axis" stroke-dasharray="2 3" d="M${x} 12V104"/>`;}
 }
+const iterationNumber=v=>Number.isFinite(v)&&v!==0&&Math.abs(v)<.000001?v.toExponential(3).replace('.',','):nf(v,6);
+const iterationTables={subgradient:{columns:[
+  ['k','k',t=>t.k],
+  ['x1','x_1^k',t=>t.x[0]],['x2','x_2^k',t=>t.x[1]],
+  ['F','F_p(x^k)',t=>t.F],
+  ['g1','g_1^k',t=>t.g[0]],['g2','g_2^k',t=>t.g[1]],
+  ['norm',String.raw`\lVert g^k\rVert`,t=>t.norm],
+  ['eta',String.raw`\eta_k`,(t,run)=>run.solver.eta0/(t.k+1)],
+  ['gap',String.raw`\varepsilon_k`,t=>t.gap]
+],note:String.raw`\(g^k\) — субградиент в точке \(x^k\); \(\eta_k=\eta_0/(k+1)\) — коэффициент перехода к \(x^{k+1}\). \(\varepsilon_k\) — оценка неоптимальности без учёта погрешности квадратуры.`}};
+let iterationEvery=1,iterationPage=0,iterationRun=null,iterationTableKey='';
+function renderIterationTable(){
+  if($('#analysis-panel').hidden||$('#tab-iterations').hidden)return;
+  const run=app.selectedRun,trace=run?.trace||[],method=run?.solver.algorithm??app.solver.algorithm,definition=iterationTables[method];
+  if(iterationRun!==run){iterationRun=run;iterationPage=0;$('#iteration-table-wrap').scrollTop=0;}
+  const key=[run?.id,trace.length,method,iterationEvery,iterationPage].join(':');
+  if(key===iterationTableKey)return;
+  iterationTableKey=key;
+  const rows=trace.filter(t=>t.k%iterationEvery===0),pageSize=100;
+  iterationPage=Math.min(iterationPage,Math.max(0,Math.ceil(rows.length/pageSize)-1));
+  const offset=iterationPage*pageSize,page=rows.slice(offset,offset+pageSize),hasRows=!!page.length&&!!definition;
+  $('#iteration-method').textContent=M.algorithms[method];
+  $('#iteration-head').innerHTML=definition?'<tr>'+definition.columns.map(([,label])=>`<th scope="col">${mathHTML(label)}</th>`).join('')+'</tr>':'';
+  $('#iteration-rows').innerHTML=hasRows?page.map(t=>`<tr>${definition.columns.map(([key,,value])=>`<td>${key==='k'?nf(value(t,run),0):iterationNumber(value(t,run))}</td>`).join('')}</tr>`).join(''):'';
+  $('#iteration-table-wrap').hidden=!hasRows;$('#iteration-empty').hidden=hasRows;
+  $('#iteration-empty').textContent=!definition?'Таблица для выбранного метода пока недоступна.':'Запустите расчёт, чтобы увидеть промежуточные значения итераций.';
+  $('#iteration-summary').textContent=hasRows?`Запуск ${run.id} · строки ${nf(offset+1,0)}–${nf(offset+page.length,0)} из ${nf(rows.length,0)}`:'';
+  $('#iteration-pagination').hidden=!hasRows||rows.length<=pageSize;
+  $('#iteration-prev').disabled=iterationPage===0;$('#iteration-next').disabled=offset+pageSize>=rows.length;
+  $('#iteration-note').innerHTML=definition?mathMarkup(definition.note):'';$('#iteration-note').hidden=!hasRows;
+}
+function calculationExport(run,{format,input,output,iterations,every=1}){
+  if(!run?.trace.length)throw Error('Сначала выполните расчёт.');
+  if(!['json','csv'].includes(format))throw Error('Выберите JSON или CSV.');
+  if(!Number.isInteger(every)||every<1||every>200000)throw Error('Некорректный интервал экспорта.');
+  const definition=iterationTables[run.solver.algorithm];
+  if((format==='csv'||iterations)&&!definition)throw Error('Для метода не заданы столбцы таблицы.');
+  const rows=()=>run.trace.filter(t=>t.k%every===0).map(t=>definition.columns.map(([,,value])=>value(t,run)));
+  if(format==='csv')return {name:`weber-run-${run.id}.csv`,type:'text/csv',text:'\uFEFF'+[definition.columns.map(([key])=>key).join(','),...rows().map(row=>row.join(','))].join('\r\n')+'\r\n'};
+  if(!input&&!output&&!iterations)throw Error('Выберите хотя бы один раздел для экспорта.');
+  const data={format:'possibilistic-weber-calculation',version:1,runId:run.id,algorithm:run.solver.algorithm};
+  if(input)data.input={objects:run.objects,p:run.p,start:run.start,solver:run.solver,quadratureOrder:run.quadratureOrder};
+  if(output){const last=run.trace.at(-1);data.output={...last,done:run.done,accuracyReached:run.done&&last.gap<=run.tolerance,reason:run.reason||'Расчёт не завершён',best:run.best};}
+  if(iterations)data.iterations={interval:every,columns:definition.columns.map(([key,label])=>({key,label})),rows:rows().map(row=>Object.fromEntries(definition.columns.map(([key],i)=>[key,row[i]])))};
+  return {name:`weber-run-${run.id}.json`,type:'application/json',text:JSON.stringify(data,(_,value)=>typeof value==='number'&&!Number.isFinite(value)?String(value):value,2)};
+}
+let resultExportRun=null;
+function syncResultExport(){
+  const csv=$('#result-format').value==='csv',hasSection=$('#result-input').checked||$('#result-output').checked||$('#result-iterations').checked;
+  $('#result-sections').hidden=csv;$('#result-iteration-options').hidden=!csv&&!$('#result-iterations').checked;
+  $('#result-format-note').textContent=csv?'CSV содержит только таблицу итераций. Входные данные и итог можно сохранить в JSON.':'JSON сохраняет выбранные разделы в одном файле.';
+  $('#result-save').disabled=!csv&&!hasSection;$('#result-selection-error').hidden=csv||hasSection;
+}
+$('#export-results').addEventListener('click',()=>safe(()=>{
+  if(!app.selectedRun?.trace.length)throw Error('Сначала выполните расчёт.');
+  resultExportRun=app.selectedRun;
+  $('#result-run-note').textContent=`Запуск ${resultExportRun.id} · ${M.algorithms[resultExportRun.solver.algorithm]}. Данные сохраняются на момент нажатия «Сохранить».`;
+  $('#result-sampling-note').textContent=`Текущий интервал: ${iterationEvery}. Выгружаются строки со всех страниц; k = 0 включается всегда.`;
+  syncResultExport();$('#result-export-dialog').showModal();
+}));
+for(const id of ['result-format','result-input','result-output','result-iterations'])$('#'+id).addEventListener('change',syncResultExport);
+$('#result-export-form').addEventListener('submit',async e=>{
+  e.preventDefault();$('#result-save').disabled=true;
+  try{
+    const file=calculationExport(resultExportRun,{format:$('#result-format').value,input:$('#result-input').checked,output:$('#result-output').checked,iterations:$('#result-iterations').checked,every:$('#result-sampling').value==='sampled'?iterationEvery:1});
+    if(await saveDownload(file))$('#result-export-dialog').close();
+  }catch(error){toast('Не удалось сохранить: '+error.message);}finally{syncResultExport();}
+});
+$('#result-export-close').addEventListener('click',()=>$('#result-export-dialog').close());
+$('#result-export-cancel').addEventListener('click',()=>$('#result-export-dialog').close());
 function render(){
   dirty=false;const ev=M.evaluate(app.x,app.model,true),o=selected(),obj=app.model.objects.find(v=>v.id===o.id),term=ev.terms.find(v=>v.id===o.id),run=app.selectedRun,t=currentTrace();
   const radial=!app.model.general&&app.solver.reduction;
@@ -156,9 +226,9 @@ function render(){
   profilePlot(o);historyChart('#cost-chart',run,'F');historyChart('#gap-chart',run,'gap',true);
   $('#scrub').max=Math.max(0,(run?.trace.length||1)-1);$('#scrub').value=scrubIndex===null?(run?.trace.length||1)-1:scrubIndex;$('#scrub-value').textContent=scrubIndex===null?run?.k||0:t?.k||0;$('#runs-count').textContent=app.runs.length;
   $('#run-list').innerHTML=app.runs.length?app.runs.map(r=>{const end=r.trace.at(-1);return `<button class="run-card" data-run-id="${r.id}" data-selected="${r===run}"><div><span style="color:${r.color}">Запуск ${r.id}</span><span>p = ${pn(r.p)}</span></div><small>${M.algorithms[r.solver.algorithm]} · ${mathHTML(String.raw`\eta_0`)} = ${nf(r.solver.eta0,2)} · ${r.solver.reduction?'с редукцией':'без редукции'}</small><small>${mathHTML('x_0')} = ${pt(r.start,2)}</small><small>x = ${pt(end?.x||r.start,6)}</small><small>F = <strong>${nf(end?.F??NaN,6)}</strong> · k = ${r.k}</small>${r.best?`<small>Лучшая F = ${nf(r.best.F,6)} при x = ${pt(r.best.x,6)}, k = ${r.best.k}</small>`:''}<small>${r.done?r.reason||'Завершено':'Остановлен / выполняется'}</small></button>`;}).join(''):'<p class="empty">Здесь появятся отдельные запуски с их стартами, настройками и результатами.</p>';
-  app.iteration=t?.k??run?.k??0;scene.render(app);
+  $('#export-results').disabled=!run?.trace.length;renderIterationTable();app.iteration=t?.k??run?.k??0;scene.render(app);
 }
-function tab(name){showAnalysis();$$('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===name)));for(const v of['contributions','convergence','runs'])$('#tab-'+v).hidden=v!==name;schedule();}
+function tab(name){showAnalysis();$$('[data-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.tab===name)));for(const v of['contributions','convergence','iterations','runs'])$('#tab-'+v).hidden=v!==name;schedule();}
 function loadExample(name){
   let objects=M.initialObjects();app.p=2;
   if(name==='wide')objects[1].a=6;
@@ -196,6 +266,12 @@ for(const id of['start-x','start-y'])$('#'+id).addEventListener('change',()=>saf
 $('#step').addEventListener('click',()=>safe(()=>{multiQueue=[];pause();continueRun('step');}));$('#finish').addEventListener('click',()=>safe(()=>{multiQueue=[];continueRun('finish');}));$('#play').addEventListener('click',()=>safe(()=>{multiQueue=[];if(running)pause();else continueRun('play');}));
 $('#multi').addEventListener('click',()=>safe(()=>{const b=scene.bounds;multiQueue=[[b.xmin,b.ymax],[b.xmax,b.ymin]];startRun('finish',app.start);tab('runs');}));
 $$('[data-tab]').forEach(b=>b.addEventListener('click',()=>tab(b.dataset.tab)));
+for(const type of ['input','change'])$('#iteration-every').addEventListener(type,e=>{
+  const value=Number(e.target.value);
+  if(!Number.isInteger(value)||value<1||value>200000){if(e.type==='input')return;e.target.value=iterationEvery;toast('Интервал: целое число от 1 до 200 000.');return;}
+  iterationEvery=value;iterationPage=0;$('#iteration-table-wrap').scrollTop=0;schedule();
+});
+for(const [id,delta] of [['iteration-prev',-1],['iteration-next',1]])$('#'+id).addEventListener('click',()=>{iterationPage=Math.max(0,iterationPage+delta);$('#iteration-table-wrap').scrollTop=0;schedule();});
 $('#scrub').addEventListener('input',e=>{pause();scrubIndex=Number(e.target.value);const t=currentTrace();if(t)app.x=[...t.x];schedule();});$('#live-end').addEventListener('click',()=>{scrubIndex=null;if(app.selectedRun?.trace.length)app.x=[...app.selectedRun.trace.at(-1).x];schedule();});
 $('#run-list').addEventListener('click',e=>{const b=e.target.closest('[data-run-id]');if(!b)return;pause();const run=app.runs.find(r=>r.id===Number(b.dataset.runId));if(run.p!==app.p||JSON.stringify(run.solver)!==JSON.stringify(app.solver)){app.p=run.p;app.solver={...run.solver};syncSolverControls();invalidate(false);}app.selectedRun=run;scrubIndex=null;app.x=[...(run.trace.at(-1)?.x||run.start)];app.start=[...run.start];$('#start-x').value=run.start[0];$('#start-y').value=run.start[1];$('#solver-status').textContent='Просмотр запуска '+run.id+' · p = '+pn(run.p)+' · '+(run.reason||'Остановлен');schedule();});
 $('#clear-runs').addEventListener('click',()=>invalidate());
@@ -206,7 +282,7 @@ function openInfo(id){
 }
 $('#help-open').addEventListener('click',()=>openInfo('help'));
 for(const id of ['help-footer','model-from-help'])$('#'+id).addEventListener('click',()=>openInfo('model-dialog'));
-for(const id of ['help','model-dialog','criterion-dialog']){
+for(const id of ['help','model-dialog','criterion-dialog','result-export-dialog']){
   const dialog=$('#'+id);
   const onBackdrop=e=>{
     const r=dialog.getBoundingClientRect();
@@ -219,17 +295,22 @@ for(const id of ['help','model-dialog','criterion-dialog']){
 }
 
 $('#theme').addEventListener('click',()=>{const dark=document.body.dataset.theme!=='dark';document.body.dataset.theme=dark?'dark':'light';$('#theme').setAttribute('aria-pressed',String(dark));$('#theme').setAttribute('aria-label',dark?'Светлая тема':'Тёмная тема');schedule();});
-$('#export').addEventListener('click',async()=>{
-  const data={version:2,revision:11,objects:app.objects,p:app.p===Infinity?'Infinity':app.p,start:app.start,alpha:app.alpha,solver:{...app.solver}},blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+async function saveDownload({name,type,text}){
+  const blob=new Blob([text],{type});
   try{
     if(window.showSaveFilePicker){
-      const handle=await window.showSaveFilePicker({suggestedName:'weber-scene.json',types:[{description:'Сценарий Вебера (JSON)',accept:{'application/json':['.json']}}]}),file=await handle.createWritable();
+      const handle=await window.showSaveFilePicker({suggestedName:name,types:[{description:type==='text/csv'?'Таблица (CSV)':'Данные (JSON)',accept:{[type]:[name.endsWith('.csv')?'.csv':'.json']}}]}),file=await handle.createWritable();
       await file.write(blob);await file.close();
     }else{
-      const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='weber-scene.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
       toast('Папку сохранения определяет браузер. Включите в его настройках запрос места для каждого скачивания.');
     }
-  }catch(error){if(error.name!=='AbortError')toast('Не удалось сохранить: '+error.message);}
+    return true;
+  }catch(error){if(error.name!=='AbortError')toast('Не удалось сохранить: '+error.message);return false;}
+}
+$('#export').addEventListener('click',async()=>{
+  const data={version:2,revision:11,objects:app.objects,p:app.p===Infinity?'Infinity':app.p,start:app.start,alpha:app.alpha,solver:{...app.solver}};
+  await saveDownload({name:'weber-scene.json',type:'application/json',text:JSON.stringify(data,null,2)});
 });
 $('#import').addEventListener('click',()=>$('#file-input').click());$('#file-input').addEventListener('change',async e=>{
   const file=e.target.files[0];if(!file)return;

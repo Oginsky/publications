@@ -8,6 +8,7 @@ const send=data=>context.onmessage({data}),objects=M.initialObjects(),solver={..
 send({type:'init',runId:1,objects,p:2,start:[8,7],solver});assert.equal(messages.at(-1).tail[0].k,0);
 const reference=M.startSolver(M.createModel(objects,2,64,false),[8,7],solver);
 send({type:'step'});M.iterate(reference);assert.deepEqual(messages.at(-1).x,reference.x);assert.equal(messages.at(-1).tail[0].k,1);
+assert.deepEqual(messages.at(-1).tail[0].g,reference.value.g,'The table receives the actual subgradient at each iterate');
 send({type:'finish'});while(!reference.done)M.iterate(reference);
 assert.deepEqual(messages.at(-1).x,reference.x);assert.deepEqual(messages.at(-1).best,reference.best);assert.equal(messages.at(-1).tail.at(-1).k,3);assert(messages.at(-1).done);assert.match(messages.at(-1).reason,/точность не достигнута/);
 assert.deepEqual(messages.flatMap(m=>m.tail?.map(t=>t.k)||[]),[0,1,2,3]);assert(!('prox'in messages.at(-1)));
