@@ -208,3 +208,32 @@ context.window.showSaveFilePicker=async()=>{throw new Error('disk full');};await
 delete context.window.showSaveFilePicker;element('#result-format').value='csv';element('#result-format').listeners.change();
 await element('#result-export-form').listeners.submit({preventDefault(){}});assert.match(blobs.at(-1),/^\uFEFFk,x1,x2,F,/);assert.equal(element('#result-export-dialog').open,false);
 console.log('Result JSON/CSV: exact values, original inputs, seven section combinations, method columns, Infinity, all 501 sampled rows, dialog, picker cancellation/failure and download fallback passed.');
+
+// Scene export composes the existing camera's layers, embeds styles and preserves the PNG blob.
+class ExportNode{
+  constructor(tag){this.tag=tag;this.attrs={};this.children=[];this.style={setProperty(key,value){this[key]=value;}};}
+  setAttribute(key,value){this.attrs[key]=value;}
+  append(child){this.children.push(child);}
+}
+const exportScene=vm.runInContext('scene',context),cameraBefore=JSON.stringify(exportScene.P),pngBlob={type:'image/png'};
+exportScene.back={innerHTML:'back layer'};exportScene.front={innerHTML:'front layer'};exportScene.gl={};exportScene.canvas={hidden:false,toDataURL:()=> 'data:image/png;base64,surface'};
+document.fonts={ready:Promise.resolve()};document.styleSheets=[{cssRules:[{cssText:'embedded fonts and scene styles'}]}];
+document.createElementNS=(_,tag)=>new ExportNode(tag);element('.stage-topline').cloneNode=()=>{throw Error('Scene headings must not be exported');};
+const exportTheme=Object.assign(['--ink','--stage'],{color:'#eee',font:'13px sans-serif',backgroundColor:'#123',getPropertyValue:key=>key==='--ink'?'#eee':'#123'});
+context.getComputedStyle=()=>exportTheme;context.render=()=>{};
+let composed,drawSize,encodingFailure=false;
+context.XMLSerializer=class{serializeToString(node){composed=node;return '<svg>α</svg>';}};
+context.Image=class{async decode(){assert.match(this.src,/^data:image\/svg\+xml;charset=utf-8,/);}};
+const originalCreateElement=document.createElement;
+document.createElement=tag=>tag==='canvas'?{getContext:()=>({drawImage:(image,x,y,width,height)=>{drawSize=[width,height];}}),toBlob:resolve=>resolve(encodingFailure?null:pngBlob)}:originalCreateElement(tag);
+assert.equal(await vm.runInContext('sceneImage()',context),pngBlob);
+assert.deepEqual(drawSize,[1600,1200]);assert.equal(composed.attrs.viewBox,'0 0 800 600');
+assert.deepEqual(composed.children.map(n=>n.tag),['style','rect','g','image','g']);
+assert.equal(composed.children[0].textContent,'embedded fonts and scene styles');assert.equal(composed.children[1].attrs.fill,'#123');
+assert.equal(composed.children[2].innerHTML,'back layer');assert.equal(composed.children[4].innerHTML,'front layer');assert.equal(composed.style['--ink'],'#eee');assert.equal(JSON.stringify(exportScene.P),cameraBefore);
+exportScene.gl=null;await vm.runInContext('sceneImage()',context);assert.ok(!composed.children.some(n=>n.tag==='image'),'SVG-only fallback has no stale WebGL layer');
+context.window.showSaveFilePicker=async options=>{pickerOptions=options;return {createWritable:async()=>({write:async blob=>{written=blob;},close:async()=>{}})};};
+await element('#export-scene-image').listeners.click();assert.equal(written,pngBlob);assert.equal(pickerOptions.suggestedName,'weber-scene.png');assert.deepEqual(Array.from(pickerOptions.types[0].accept['image/png']),['.png']);assert.equal(element('#export-scene-image').disabled,false);
+encodingFailure=true;await element('#export-scene-image').listeners.click();assert.match(element('#toast').textContent,/Не удалось сформировать PNG/);assert.equal(element('#export-scene-image').disabled,false);
+context.Image=class{async decode(){throw Error('Image decoding failed');}};await element('#export-scene-image').listeners.click();assert.match(element('#toast').textContent,/Image decoding failed/);assert.equal(element('#export-scene-image').disabled,false);
+console.log('Scene PNG: layer order, theme/styles, 2x resolution, unchanged camera, SVG fallback, binary saving and encoding failures passed.');

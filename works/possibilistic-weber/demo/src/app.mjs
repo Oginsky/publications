@@ -295,11 +295,10 @@ for(const id of ['help','model-dialog','criterion-dialog','result-export-dialog'
 }
 
 $('#theme').addEventListener('click',()=>{const dark=document.body.dataset.theme!=='dark';document.body.dataset.theme=dark?'dark':'light';$('#theme').setAttribute('aria-pressed',String(dark));$('#theme').setAttribute('aria-label',dark?'Светлая тема':'Тёмная тема');schedule();});
-async function saveDownload({name,type,text}){
-  const blob=new Blob([text],{type});
+async function saveDownload({name,type,text,blob=new Blob([text],{type})}){
   try{
     if(window.showSaveFilePicker){
-      const handle=await window.showSaveFilePicker({suggestedName:name,types:[{description:type==='text/csv'?'Таблица (CSV)':'Данные (JSON)',accept:{[type]:[name.endsWith('.csv')?'.csv':'.json']}}]}),file=await handle.createWritable();
+      const handle=await window.showSaveFilePicker({suggestedName:name,types:[{description:type==='image/png'?'Изображение (PNG)':type==='text/csv'?'Таблица (CSV)':'Данные (JSON)',accept:{[type]:['.'+name.split('.').at(-1)]}}]}),file=await handle.createWritable();
       await file.write(blob);await file.close();
     }else{
       const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -308,6 +307,34 @@ async function saveDownload({name,type,text}){
     return true;
   }catch(error){if(error.name!=='AbortError')toast('Не удалось сохранить: '+error.message);return false;}
 }
+async function sceneImage(){
+  await document.fonts.ready;
+  render();
+  const ns='http://www.w3.org/2000/svg',width=scene.width,height=scene.height,svg=document.createElementNS(ns,'svg');
+  svg.setAttribute('width',width);svg.setAttribute('height',height);svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
+  const theme=getComputedStyle(document.body),stageStyle=getComputedStyle($('#stage'));
+  for(const key of theme)if(key.startsWith('--'))svg.style.setProperty(key,theme.getPropertyValue(key));
+  svg.style.color=theme.color;svg.style.font=theme.font;
+  const style=document.createElementNS(ns,'style');
+  style.textContent=[...document.styleSheets].flatMap(sheet=>[...sheet.cssRules].map(rule=>rule.cssText)).join('\n');svg.append(style);
+  const background=document.createElementNS(ns,'rect');background.setAttribute('width','100%');background.setAttribute('height','100%');background.setAttribute('fill',stageStyle.backgroundColor);svg.append(background);
+  const back=document.createElementNS(ns,'g');back.innerHTML=scene.back.innerHTML;svg.append(back);
+  if(scene.gl&&!scene.canvas.hidden){
+    const surface=document.createElementNS(ns,'image');surface.setAttribute('width',width);surface.setAttribute('height',height);surface.setAttribute('href',scene.canvas.toDataURL('image/png'));svg.append(surface);
+  }
+  const front=document.createElementNS(ns,'g');front.innerHTML=scene.front.innerHTML;svg.append(front);
+  // A self-contained data URL keeps SVG foreignObject labels safe to rasterize to canvas.
+  const image=new Image();image.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(svg));await image.decode();
+  const canvas=document.createElement('canvas'),scale=2;canvas.width=Math.ceil(width*scale);canvas.height=Math.ceil(height*scale);
+  const context=canvas.getContext('2d');if(!context)throw Error('Не удалось создать изображение сцены.');
+  context.drawImage(image,0,0,canvas.width,canvas.height);
+  const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));if(!blob)throw Error('Не удалось сформировать PNG.');return blob;
+}
+$('#export-scene-image').addEventListener('click',async()=>{
+  const button=$('#export-scene-image');button.disabled=true;
+  try{const blob=await sceneImage();await saveDownload({name:'weber-scene.png',type:'image/png',blob});}
+  catch(error){toast('Не удалось сохранить изображение: '+error.message);}finally{button.disabled=false;}
+});
 $('#export').addEventListener('click',async()=>{
   const data={version:2,revision:11,objects:app.objects,p:app.p===Infinity?'Infinity':app.p,start:app.start,alpha:app.alpha,solver:{...app.solver}};
   await saveDownload({name:'weber-scene.json',type:'application/json',text:JSON.stringify(data,null,2)});

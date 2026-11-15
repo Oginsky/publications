@@ -3,6 +3,8 @@ import {readFileSync} from 'node:fs';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
 const html=read('../index.html');
 const ids=[...html.matchAll(/\bid="([^"]+)"/g)].map(m=>m[1]);
+assert.equal(ids.filter(id=>id==='export-scene-image').length,1);
+assert.match(html,/<button id="export-scene-image"[^>]*aria-label="Сохранить сцену в PNG"/);
 for(const id of ['stage','play','finish','step','multi','p','alpha','object-list','object-editor','analysis-panel','analysis-splitter','criterion-dialog','model-dialog','model-from-help','help-title','model-title','theme','algorithm','reduction','eta0','maxIterations','show-step'])assert.equal(ids.filter(v=>v===id).length,1,`Missing or duplicate ${id}`);
 for(const legacy of ['id="tau"','show-prox','Дуглас','Рэкфорд','опорными плоскостями','gₘᵢₙ'])assert.ok(!html.includes(legacy),`Obsolete solver UI: ${legacy}`);
 for(const name of ['contributions','convergence','iterations','runs']){
