@@ -4,6 +4,7 @@ import * as M from './model.mjs';
 const close=(a,b,t=1e-7)=>assert.ok(Math.abs(a-b)<=t,`${a} != ${b}; tol=${t}`);
 const read=name=>JSON.parse(readFileSync(new URL(name,import.meta.url),'utf8'));
 const compact=M.initialObjects();
+const radialProfiles=Object.keys(M.profiles).filter(type=>M.isRadial({type}));
 let maxD=0,maxDer=0;
 for(const r of read('./reference.json')){
   const o={id:1,x:0,y:0,a:r.a,b:1,type:r.kind,core:r.core,q:r.q},model=M.createModel([o],r.p,96),v=M.radial(r.d,model.objects[0],r.p);
@@ -16,7 +17,7 @@ for(const [kind,width,point,F]of [['triangle',2,[4.016671922,2.269336104],19.919
   assert.equal(s.reason,'Достигнута точность');close(M.distance(s.x,point),0,2e-8);close(s.value.F,F,1e-9);
 }
 // The common quadrature route must agree with reduction, including centers and tails.
-for(const type of Object.keys(M.profiles))for(const p of [1,1.5,2,4,64,Infinity]){
+for(const type of radialProfiles)for(const p of [1,1.5,2,4,64,Infinity]){
   const o={...compact[0],type,q:p===64?64:Math.max(5,p===Infinity?5:p+1),angle:73,aspect:3};
   if(M.issue([o],p))continue;
   const reduced=M.createModel([o],p,96,true),general=M.createModel([o],p,96,false);
@@ -47,7 +48,7 @@ assert.equal(typeof M.prox,'undefined');assert.deepEqual(Object.keys(M.algorithm
 for(const invalid of [{algorithm:'douglas-rachford'},{algorithm:'cutting-plane'},{reduction:0},{eta0:0},{eta0:Infinity},{eta0:NaN},{maxIterations:1.5},{maxIterations:0},{tolerance:0},null,3])assert.throws(()=>M.solverOptions(invalid));
 assert.throws(()=>M.startSolver(M.createModel(compact),[NaN,0]));assert.throws(()=>M.startSolver(M.createModel(compact),[1e7,0]));
 assert.throws(()=>M.createModel(compact,2,64,'false'));
-for(const type of Object.keys(M.profiles)){const o={...compact[0],type,q:5};for(const alpha of [.001,.15,.5,.9,1])close(M.membership(M.radius(alpha,o),o),type==='ball'?1:alpha,1e-11);}
+for(const type of radialProfiles){const o={...compact[0],type,q:5};for(const alpha of [.001,.15,.5,.9,1])close(M.membership(M.radius(alpha,o),o),type==='ball'?1:alpha,1e-11);}
 assert(M.createModel([{...compact[0],type:'gaussian'}],Infinity).problem);assert(M.createModel([{...compact[0],type:'bell',q:2}],2).problem);
 assert(!M.createModel([{...compact[0],type:'bell',q:2}],1.99).problem);
 assert.throws(()=>M.createModel([],2));assert.throws(()=>M.createModel(compact,.5));assert.throws(()=>M.createModel([{...compact[0],b:0}],2));

@@ -32,7 +32,7 @@ class MathSpace{
   }
   domain(objects){
     let xmin=Infinity,xmax=-Infinity,ymin=Infinity,ymax=-Infinity;
-    for(const o of objects){const r=Math.max(M.cutExtent(.2,o),M.cutExtent(1,o),.5);xmin=Math.min(xmin,o.x-r);xmax=Math.max(xmax,o.x+r);ymin=Math.min(ymin,o.y-r);ymax=Math.max(ymax,o.y+r);}
+    for(const o of objects){const r=Math.max(M.cutExtent(M.isAsymmetric(o)?.03:.2,o),M.cutExtent(1,o),.5);xmin=Math.min(xmin,o.x-r);xmax=Math.max(xmax,o.x+r);ymin=Math.min(ymin,o.y-r);ymax=Math.max(ymax,o.y+r);}
     let span=Math.max(xmax-xmin,ymax-ymin,4),pad=span*.12;
     return {xmin:xmin-pad,xmax:xmax+pad,ymin:ymin-pad,ymax:ymax+pad,span};
   }
@@ -45,7 +45,7 @@ class MathSpace{
   at(x,y,z=0){return iso([x,y,z],this.P);}
   floor(sx,sy,z=0){const a=this.at(0,0,z),vx=axisVector(this.P,[1,0,0]),vy=axisVector(this.P,[0,1,0]),dx=sx-a[0],dy=sy-a[1],det=vx[0]*vy[1]-vx[1]*vy[0];return [(dx*vy[1]-dy*vy[0])/det,(vx[0]*dy-vx[1]*dx)/det];}
   circle(c,r,z=0,n=72){return polyline(Array.from({length:n+1},(_,i)=>this.at(c[0]+r*Math.cos(i/n*Math.PI*2),c[1]+r*Math.sin(i/n*Math.PI*2),z)));}
-  contour(o,alpha,z=0,n=72){return polyline(Array.from({length:n+1},(_,i)=>this.at(...M.cutPoint(alpha,o,i/n*Math.PI*2),z)));}
+  contour(o,alpha,z=0,n=72){const frame=M.cutFrame(alpha,o);return polyline(Array.from({length:n+1},(_,i)=>this.at(...M.cutPoint(alpha,o,i/n*Math.PI*2,frame),z)));}
   line(a,b,attrs=''){return `<path d="${polyline([a,b])}" ${attrs}/>`;}
   marker(p,r,cls,attrs=''){return `<circle cx="${p[0]}" cy="${p[1]}" r="${r}" class="${cls}" ${attrs}/>`;}
   makeMesh(app){
@@ -57,7 +57,7 @@ class MathSpace{
     };
     if(field){
       const b=this.bounds,N=app.model.general?(this.gl?24:18):(this.gl?54:28),dx=(b.xmax-b.xmin)/N,dy=(b.ymax-b.ymin)/N,values=[],tables=[];
-      for(const o of app.model.objects){if(!M.isSpherical(o)){tables.push({o,general:true});continue;}let maxD=0;for(const x of[b.xmin,b.xmax])for(const y of[b.ymin,b.ymax])maxD=Math.max(maxD,M.distance([x,y],o.c));const arr=[];for(let j=0;j<=500;j++)arr.push(M.radial(maxD*j/500,o,app.p).D);tables.push({o,maxD,arr});}
+      for(const o of app.model.objects){if(!M.isRadial(o)){tables.push({o,general:true});continue;}let maxD=0;for(const x of[b.xmin,b.xmax])for(const y of[b.ymin,b.ymax])maxD=Math.max(maxD,M.distance([x,y],o.c));const arr=[];for(let j=0;j<=500;j++)arr.push(M.radial(maxD*j/500,o,app.p).D);tables.push({o,maxD,arr});}
       const getF=(x,y)=>tables.reduce((sum,{o,maxD,arr,general})=>{if(general)return sum+o.b*M.metric([x,y],o,app.p).D;const t=Math.min(500,M.distance([x,y],o.c)/maxD*500),i=Math.min(499,Math.floor(t));return sum+o.b*(arr[i]+(arr[i+1]-arr[i])*(t-i));},0);
       let low=Infinity,high=-Infinity;for(let j=0;j<=N;j++)for(let i=0;i<=N;i++){const F=getF(b.xmin+i*dx,b.ymin+j*dy);values.push(F);low=Math.min(low,F);high=Math.max(high,F);}
       const span=Math.max(high-low,1e-10);this.field={low,high,span,Z,N,dx,dy,values};
@@ -66,13 +66,16 @@ class MathSpace{
     }else{
       this.field=null;
       for(const o of app.objects){if(!o.a)continue;const color=rgb(colorFor(o)),A=64,R=34,rings=[];
-        for(let j=0;j<=R;j++){const alpha=.005+.995*j/R,r=M.radius(alpha,o);rings.push({alpha,r});}
+        for(let j=0;j<=R;j++){
+          const alpha=.005+.995*j/R,frame=M.cutFrame(alpha,o);
+          const points=Array.from({length:A+1},(_,i)=>[...M.cutPoint(alpha,o,i/A*Math.PI*2,frame),alpha*Z]);
+          rings.push({alpha,frame,points});
+        }
         for(let j=0;j<R;j++)for(let i=0;i<A;i++){
-          const t=i/A*Math.PI*2,t1=(i+1)/A*Math.PI*2,l=rings[j],h=rings[j+1];
-          const a=[...M.cutPoint(l.alpha,o,t),l.alpha*Z],b=[...M.cutPoint(l.alpha,o,t1),l.alpha*Z],c=[...M.cutPoint(h.alpha,o,t1),h.alpha*Z],d=[...M.cutPoint(h.alpha,o,t),h.alpha*Z];
+          const l=rings[j],h=rings[j+1],a=l.points[i],b=l.points[i+1],c=h.points[i+1],d=h.points[i];
           triangle(a,b,c,color,[l.alpha,l.alpha,h.alpha]);triangle(a,c,d,color,[l.alpha,h.alpha,h.alpha]);
         }
-        const core=rings[R].r;if(core>0)for(let i=0;i<A;i++){const t=i/A*Math.PI*2,t1=(i+1)/A*Math.PI*2;triangle([o.x,o.y,Z],[...M.cutPoint(1,o,t),Z],[...M.cutPoint(1,o,t1),Z],color);}
+        const core=rings[R];if(core.frame.radius>0)for(let i=0;i<A;i++)triangle([...core.frame.center,Z],core.points[i],core.points[i+1],color);
       }
     }
     this.vertexCount=vertices.length/10;if(this.gl){this.gl.bindBuffer(this.gl.ARRAY_BUFFER,this.buffer);this.gl.bufferData(this.gl.ARRAY_BUFFER,new Float32Array(vertices),this.gl.STATIC_DRAW);}this.meshDirty=false;
@@ -113,7 +116,7 @@ class MathSpace{
       if(app.display.labels)front+=mathSvg(String.raw`\pi`,vertical[0]-9,vertical[1]-30,24,26);}
     }
     for(const o of app.objects){
-      const col=colorFor(o),r=M.radius(alpha,o),c=[o.x,o.y];
+      const col=colorFor(o);
       if(app.view!=='landscape'){
         if(app.display.contours||!this.gl||app.view==='levels')for(const level of[.1,.25,.5,.75,.9])front+=`<path class="svg-contour" stroke="${col}" d="${this.contour(o,level,app.view==='levels'?0:level*Z)}"/>`;
         front+=`<path class="svg-cut" stroke="${col}" opacity="${o.id===app.selected?1:.68}" d="${this.contour(o,alpha,cut)}"/>`;

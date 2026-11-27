@@ -71,8 +71,21 @@ document.addEventListener('keydown',e=>{
   }
 });
 function setTool(tool){if(tool!=='select'){closeEditor();$('#objects-panel').hidden=true;$('#objects-toggle').setAttribute('aria-expanded','false');}app.tool=tool;$$('[data-tool]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tool===tool)));$('#stage-hint').innerHTML={select:'Перетащите центр объекта. Колесо: масштаб; зажатое колесо: вращение.',add:'Щёлкните в плоскости, чтобы добавить объект',start:'Щёлкните в плоскости, чтобы задать '+mathHTML('x_0'),pan:'Перетаскивайте пространство; колесо меняет масштаб'}[tool];$('#stage').style.cursor=tool==='pan'?'grab':'crosshair';}
+const profileFields=[...new Set(Object.values(M.profileParameters).flatMap(Object.keys))];
 function syncEditor(){
-  const o=selected();$('#editor-title').innerHTML=mathHTML('A_{'+o.id+'}');for(const key of['x','y','a','b','type','core','q'])$('#obj-'+key).value=o[key];$('#obj-shape').value=M.shapeOf(o).shape;$('#obj-aspect').value=M.shapeOf(o).aspect;$('#obj-angle').value=M.shapeOf(o).angle;$('#geometry-control').hidden=M.isSpherical(o);$('#scale-slider').value=Math.min(10,o.a);$('#core-control').hidden=o.type!=='trapezoid';$('#q-control').hidden=o.type!=='bell';$('#delete').disabled=app.objects.length<=1;
+  const o=selected(),shape=M.shapeOf(o),params=M.parametersOf(o);
+  $('#editor-title').innerHTML=mathHTML('A_{'+o.id+'}');
+  for(const key of['x','y','a','b','type','core','q'])$('#obj-'+key).value=o[key];
+  for(const key of['shape','aspect','angle'])$('#obj-'+key).value=shape[key];
+  $('#geometry-control').hidden=M.isRadial(o);$('#aspect-control').hidden=M.isSpherical(o);
+  $('#scale-label').textContent=({beta:'Длина носителя a',logNormal:'Расстояние от границы до моды a'})[o.type]??'Масштаб нечёткости a';
+  $('#scale-slider').value=Math.min(10,o.a);
+  $('#core-control').hidden=o.type!=='trapezoid';$('#q-control').hidden=o.type!=='bell';
+  for(const key of profileFields){
+    $('#'+key+'-control').hidden=!Object.hasOwn(params,key);
+    $('#obj-'+key).value=params[key]??'';
+  }
+  $('#delete').disabled=app.objects.length<=1;
 }
 function syncObjects(){
   $('#object-count').textContent=app.objects.length;
@@ -87,7 +100,9 @@ function invalidate(clearRuns=true){
   $('#p').value=app.p===Infinity?'':app.p;$('#infinity').setAttribute('aria-pressed',String(app.p===Infinity));$$('[data-p]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.p)===app.p)));syncObjects();schedule();
 }
 function changeObject(key,value){
-  const o=selected(),next={...o,[key]:value};M.validate(app.objects.map(v=>v.id===o.id?next:v),app.p);Object.assign(o,next);invalidate();
+  const o=selected(),next={...o,[key]:value};
+  Object.assign(next,M.parametersOf(next));
+  M.validate(app.objects.map(v=>v.id===o.id?next:v),app.p);Object.assign(o,next);invalidate();
 }
 function setP(p){M.validate(app.objects,p);app.p=p;invalidate(false);}
 function setStart(start,announce=true){
@@ -122,10 +137,22 @@ worker.onmessage=e=>{
 };
 worker.onerror=e=>{pause();toast('Ошибка вычислителя: '+e.message);};
 function profilePlot(o){
-  const W=270,H=111,x0=24,y0=85,maxR=Math.max(o.a,M.radius(.03,o),M.radius(app.alpha,o),.5)*1.04,points=[];
-  for(let i=0;i<=150;i++){const r=maxR*i/150;points.push([x0+r/maxR*230,y0-M.membership(r,o)*67]);}
-  const r=M.radius(app.alpha,o),p=[x0+r/maxR*230,y0-app.alpha*67];
-  $('#profile-chart').innerHTML=`<path class="svg-plot-grid" d="M24 18V85H254M24 ${p[1]}H254"/><path d="${polyline(points)}" fill="none" stroke="${colorFor(o)}" stroke-width="1.5"/><circle cx="${p[0]}" cy="${p[1]}" r="2.7" fill="${colorFor(o)}"/><text x="8" y="20" class="svg-plot-label">1</text><text x="10" y="89" class="svg-plot-label">0</text><text x="23" y="102" class="svg-plot-label">0</text><text x="254" y="102" class="svg-plot-label" text-anchor="end">${nf(maxR,1)}</text>${mathSvg(M.isSpherical(o)?'r':'u',259,73,18,25)}${mathSvg(String.raw`\pi`,7,-4,18,25)}`;
+  const asym=M.isAsymmetric(o),cut=M.cutFrame(app.alpha,o),extent=M.cutFrame(o.type==='beta'?0:Math.min(.03,app.alpha),o);
+  const lo=asym?Math.min(extent.left,-.5)*1.04:0,hi=Math.max(asym?extent.right:Math.max(o.a,extent.right),.5)*1.04;
+  const px=u=>24+230*(u-lo)/(hi-lo),py=alpha=>85-67*alpha,color=colorFor(o);
+  const points=[],sample=(from,to)=>{
+    for(let i=0;i<=100;i++){
+      const u=from+(to-from)*(i/100);
+      points.push([px(u),py(asym?M.axialMembership(u,o):M.membership(u,o))]);
+    }
+  };
+  if(asym)sample(lo,0);
+  if(o.type==='weibull'&&(o.weibullShape??2)===1)points.splice(points.length-1,0,[px(0),py(0)]);
+  sample(0,hi);
+  const marked=asym&&cut.left!==cut.right?[cut.left,cut.right]:[cut.right];
+  const markers=marked.map(u=>`<circle cx="${px(u)}" cy="${py(app.alpha)}" r="2.7" fill="${color}"/>`).join('');
+  const tick=(u,align)=>`<text x="${px(u)}" y="102" class="svg-plot-label" text-anchor="${align}">${nf(u,1)}</text>`;
+  $('#profile-chart').innerHTML=`<path class="svg-plot-grid" d="M${px(0)} 18V85M24 85H254M24 ${py(app.alpha)}H254"/><path d="${polyline(points)}" fill="none" stroke="${color}" stroke-width="1.5"/>${markers}<text x="8" y="20" class="svg-plot-label">1</text><text x="10" y="89" class="svg-plot-label">0</text>${tick(lo,'start')}${asym&&px(0)>50&&px(0)<228?tick(0,'middle'):''}${tick(hi,'end')}${mathSvg(M.isRadial(o)?'r':'u',259,73,18,25)}${mathSvg(String.raw`\pi`,7,-4,18,25)}`;
   $('#profile-formula').innerHTML=mathHTML(M.spatialFormula(o));
 }
 function historyChart(selector,run,key,log=false){
@@ -220,10 +247,17 @@ function render(){
   $('#coordinates-tip').textContent=!run?'Начальная точка, из которой запускается метод.':scrubIndex===null&&run.done&&shownGap<=run.tolerance?'Точка, в которой достигнута заданная точность по значению критерия.':'Точка на отображаемой итерации метода; при просмотре истории показывает выбранный шаг.';
   $('#total').textContent=nf(ev.F,6);$('#coordinates').textContent=pt(app.x,6);$('#coordinates').title=pt(app.x,10);$('#bound').textContent=Number.isFinite(shownGap)&&shownGap>0&&shownGap<.0001?shownGap.toExponential(2).replace('.',','):nf(shownGap,5);$('#norm').textContent=ev.norm>0&&ev.norm<.0001?ev.norm.toExponential(2).replace('.',','):nf(ev.norm,6);$('#iteration').textContent=scrubIndex!==null?t?.k||0:run?.k||0;$('#alpha-value').textContent=nf(app.alpha,2);
   const geometry=M.cutGeometry(o,app.x,app.alpha);$('#selected-radius').textContent=nf(geometry.r);$('#selected-d').textContent=nf(geometry.d);$('#selected-R').textContent=nf(geometry.R);$('#selected-distance').textContent=nf(term?.D??Infinity);$('#selected-m').textContent=nf(obj.m);$('#selected-s').textContent=nf(obj.s2);
+  const asym=M.isAsymmetric(o);
+  for(const key of ['radius','d','m','s'])$('#measure-'+key).hidden=asym;
+  for(const key of ['left','right']){
+    $('#measure-'+key).hidden=!asym;
+    $('#selected-'+key).textContent=nf(geometry[key]);
+  }
   $('#issue').hidden=!app.model.problem;$('#issue').textContent=app.model.problem;for(const id of['step','play','finish','multi'])$('#'+id).disabled=!!app.model.problem;
   $('#show-step').disabled=!!app.model.problem;
-  const F=ev.F;$('#contribution-rows').innerHTML=app.objects.map(v=>{const a=ev.terms.find(t=>t.id===v.id),geo=M.cutGeometry(v,app.x,app.alpha),r=geo.r,d=geo.d,share=a&&Number.isFinite(F)&&F>0?a.contribution/F:0;return `<tr data-selected="${v.id===app.selected}" style="--object:${colorFor(v)}"><td><button data-table-object="${v.id}"><i class="object-dot"></i>${mathHTML('A_{'+v.id+'}')}</button></td><td>${M.profiles[v.type]}${M.isSpherical(v)?'':' · '+M.shapes[v.shape]}</td><td>${nf(v.b,2)}</td><td>${nf(r)}</td><td>${nf(d)}</td><td>${nf(d+r)}</td><td>${nf(geo.R)}</td><td>${nf(a?.D??Infinity)}</td><td>${nf(a?.contribution??Infinity)}</td><td><i class="share-bar" style="width:${share*75}px"></i>${nf(share*100,1)}%</td></tr>`;}).join('');
-  profilePlot(o);historyChart('#cost-chart',run,'F');historyChart('#gap-chart',run,'gap',true);
+  $('#cut-column').innerHTML=mathHTML(String.raw`r_j(\alpha)`)+(app.objects.some(M.isAsymmetric)?' / '+mathHTML(String.raw`[L_\alpha,U_\alpha]`):'');
+  const F=ev.F;$('#contribution-rows').innerHTML=app.objects.map(v=>{const a=ev.terms.find(t=>t.id===v.id),geo=M.cutGeometry(v,app.x,app.alpha),r=geo.r,d=geo.d,extent=M.isAsymmetric(v)?`[${nf(geo.left)}; ${nf(geo.right)}]`:nf(r),share=a&&Number.isFinite(F)&&F>0?a.contribution/F:0;return `<tr data-selected="${v.id===app.selected}" style="--object:${colorFor(v)}"><td><button data-table-object="${v.id}"><i class="object-dot"></i>${mathHTML('A_{'+v.id+'}')}</button></td><td>${M.profiles[v.type]}${M.isSpherical(v)?'':' · '+M.shapes[v.shape]}</td><td>${nf(v.b,2)}</td><td>${extent}</td><td>${nf(d)}</td><td>${nf(d+r)}</td><td>${nf(geo.R)}</td><td>${nf(a?.D??Infinity)}</td><td>${nf(a?.contribution??Infinity)}</td><td><i class="share-bar" style="width:${share*75}px"></i>${nf(share*100,1)}%</td></tr>`;}).join('');
+  profilePlot(obj);historyChart('#cost-chart',run,'F');historyChart('#gap-chart',run,'gap',true);
   $('#scrub').max=Math.max(0,(run?.trace.length||1)-1);$('#scrub').value=scrubIndex===null?(run?.trace.length||1)-1:scrubIndex;$('#scrub-value').textContent=scrubIndex===null?run?.k||0:t?.k||0;$('#runs-count').textContent=app.runs.length;
   $('#run-list').innerHTML=app.runs.length?app.runs.map(r=>{const end=r.trace.at(-1);return `<button class="run-card" data-run-id="${r.id}" data-selected="${r===run}"><div><span style="color:${r.color}">Запуск ${r.id}</span><span>p = ${pn(r.p)}</span></div><small>${M.algorithms[r.solver.algorithm]} · ${mathHTML(String.raw`\eta_0`)} = ${nf(r.solver.eta0,2)} · ${r.solver.reduction?'с редукцией':'без редукции'}</small><small>${mathHTML('x_0')} = ${pt(r.start,2)}</small><small>x = ${pt(end?.x||r.start,6)}</small><small>F = <strong>${nf(end?.F??NaN,6)}</strong> · k = ${r.k}</small>${r.best?`<small>Лучшая F = ${nf(r.best.F,6)} при x = ${pt(r.best.x,6)}, k = ${r.best.k}</small>`:''}<small>${r.done?r.reason||'Завершено':'Остановлен / выполняется'}</small></button>`;}).join(''):'<p class="empty">Здесь появятся отдельные запуски с их стартами, настройками и результатами.</p>';
   $('#export-results').disabled=!run?.trace.length;renderIterationTable();app.iteration=t?.k??run?.k??0;scene.render(app);
@@ -237,13 +271,23 @@ function loadExample(name){
   if(name==='two'){objects=objects.slice(0,2);objects[1].a=3;objects.forEach(o=>o.b=1);}
   if(name==='mixed')objects=M.mixedObjects();
   if(name==='anisotropic')objects=M.initialObjects().map((o,i)=>({...o,shape:['ellipse','rectangle','ellipse'][i],aspect:[2.5,.5,1.7][i],angle:[30,-20,75][i],type:i===0?'gaussian':'triangle'}));
+  if(name==='asymmetric')objects=M.initialObjects().map((o,i)=>{
+    const profile=[{type:'beta',a:6,angle:25},{type:'asymmetricLaplace',a:.9,angle:160,shape:'rectangle',aspect:.65},{type:'skewStudent',a:.7,angle:-65,shape:'ellipse',aspect:.75}][i];
+    return {...o,...profile,...M.shapeOf(profile),...M.parametersOf(profile)};
+  });
+  if(name==='asymmetric-tails')objects=[
+    {type:'logNormal',x:0,y:0,a:.6,angle:30},
+    {type:'skewNormal',x:10,y:0,a:1.6,angle:155,shape:'ellipse',aspect:.75},
+    {type:'gumbel',x:3,y:8,a:.65,angle:-70},
+    {type:'weibull',x:10,y:7,a:2.1,angle:200,shape:'rectangle',aspect:.6}
+  ].map((profile,i)=>({...objects[0],...profile,id:i+1,...M.shapeOf(profile),...M.parametersOf(profile)}));
   app.objects=objects;app.selected=objects[0].id;app.x=[8,7];app.start=[8,7];$('#p').value=2;$('#infinity').setAttribute('aria-pressed','false');$('#start-x').value=8;$('#start-y').value=7;invalidate();scene.fit(objects);$('#example-dialog').close();setTool('select');schedule();
 }
 $('#obj-shape').innerHTML=Object.entries(M.shapes).map(([value,label])=>`<option value="${value}">${label}</option>`).join('');
 $('#obj-type').innerHTML=Object.entries(M.profiles).map(([value,label])=>`<option value="${value}">${label}</option>`).join('');
 $('#object-list').addEventListener('click',e=>{const b=e.target.closest('[data-object-id]');if(b)setSelected(Number(b.dataset.objectId));});
 $('#contribution-rows').addEventListener('click',e=>{const b=e.target.closest('[data-table-object]');if(b)setSelected(Number(b.dataset.tableObject));});
-for(const key of['x','y','a','b','core','q','aspect','angle'])$('#obj-'+key).addEventListener('change',e=>safe(()=>changeObject(key,Number(e.target.value)))===false&&syncEditor());
+for(const key of['x','y','a','b','core','q','aspect','angle',...profileFields])$('#obj-'+key).addEventListener('change',e=>safe(()=>changeObject(key,Number(e.target.value)))===false&&syncEditor());
 $('#obj-shape').addEventListener('change',e=>safe(()=>changeObject('shape',e.target.value))===false&&syncEditor());
 $('#obj-type').addEventListener('change',e=>safe(()=>changeObject('type',e.target.value)));
 $('#scale-slider').addEventListener('input',e=>safe(()=>changeObject('a',Number(e.target.value))));
@@ -341,7 +385,7 @@ $('#export').addEventListener('click',async()=>{
 });
 $('#import').addEventListener('click',()=>$('#file-input').click());$('#file-input').addEventListener('change',async e=>{
   const file=e.target.files[0];if(!file)return;
-  try{if(file.size>2e6)throw Error('Сценарий должен быть не больше 2 МБ.');const data=JSON.parse(await file.text()),p=data.p==='Infinity'?Infinity:data.p,solver=M.solverOptions(data.solver);M.validate(data.objects,p);if(!Array.isArray(data.start)||data.start.length!==2||!data.start.every(Number.isFinite)||data.start.some(v=>Math.abs(v)>1e6)||!Number.isFinite(data.alpha)||data.alpha<.01||data.alpha>1)throw Error('Некорректная начальная точка или α.');app.objects=data.objects.map(o=>({id:o.id,x:o.x,y:o.y,a:o.a,b:o.b,type:o.type,core:o.core,q:o.q,...M.shapeOf(o)}));app.selected=app.objects[0].id;app.p=p;app.solver=solver;syncSolverControls();app.alpha=data.alpha;app.start=[...data.start];app.x=[...data.start];$('#p').value=p===Infinity?'':p;$('#infinity').setAttribute('aria-pressed',String(p===Infinity));$('#alpha').value=app.alpha;$('#start-x').value=app.start[0];$('#start-y').value=app.start[1];invalidate();scene.fit(app.objects);schedule();toast('Сценарий загружен');}catch(error){toast('Не удалось открыть: '+error.message);}e.target.value='';
+  try{if(file.size>2e6)throw Error('Сценарий должен быть не больше 2 МБ.');const data=JSON.parse(await file.text()),p=data.p==='Infinity'?Infinity:data.p,solver=M.solverOptions(data.solver);M.validate(data.objects,p);if(!Array.isArray(data.start)||data.start.length!==2||!data.start.every(Number.isFinite)||data.start.some(v=>Math.abs(v)>1e6)||!Number.isFinite(data.alpha)||data.alpha<.01||data.alpha>1)throw Error('Некорректная начальная точка или α.');app.objects=data.objects.map(o=>({id:o.id,x:o.x,y:o.y,a:o.a,b:o.b,type:o.type,core:o.core,q:o.q,...M.shapeOf(o),...M.parametersOf(o)}));app.selected=app.objects[0].id;app.p=p;app.solver=solver;syncSolverControls();app.alpha=data.alpha;app.start=[...data.start];app.x=[...data.start];$('#p').value=p===Infinity?'':p;$('#infinity').setAttribute('aria-pressed',String(p===Infinity));$('#alpha').value=app.alpha;$('#start-x').value=app.start[0];$('#start-y').value=app.start[1];invalidate();scene.fit(app.objects);schedule();toast('Сценарий загружен');}catch(error){toast('Не удалось открыть: '+error.message);}e.target.value='';
 });
 function position(e){const r=$('#stage').getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top];}
 function previewAt(p){const show=app.tool==='select'&&!app.model.problem&&(app.display.gradient||app.display.step&&!app.selectedRun);if(!show&&!app.hover)return;app.hover=show?scene.floor(...p):null;schedule();}
